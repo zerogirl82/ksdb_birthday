@@ -7,7 +7,7 @@ import path from 'path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 
-import { createApp } from './server/app';
+import { createApp } from './api/_lib/app';
 
 const PORT = Number(process.env.PORT) || 3000;
 
