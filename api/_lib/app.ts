@@ -4,8 +4,8 @@ import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import KoreanLunarCalendar from 'korean-lunar-calendar';
 
-import { readValue, writeValue } from './store';
-import { uploadPhoto, deletePhoto } from './blob';
+import { readValue, writeValue } from './store.js';
+import { uploadPhoto, deletePhoto } from './blob.js';
 
 // Types
 interface StoredEmployee {
