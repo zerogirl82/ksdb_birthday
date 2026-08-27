@@ -19,7 +19,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
 
     try {
       const data = await api.login(username, password);
-      localStorage.setItem('birthday_app_auth', JSON.stringify({ token: data.token, username: data.user.username }));
+      sessionStorage.setItem('birthday_app_auth', JSON.stringify({ token: data.token, username: data.user.username }));
       onLoginSuccess(data.user);
     } catch (err: any) {
       setError(err.message || '로그인에 실패했습니다.');

@@ -10,8 +10,13 @@ export default function App() {
   const [checkingAuth, setCheckingAuth] = useState(true);
 
   useEffect(() => {
-    // Check saved session
-    const saved = localStorage.getItem('birthday_app_auth');
+    // Clear legacy localStorage if any
+    try {
+      localStorage.removeItem('birthday_app_auth');
+    } catch (_) {}
+
+    // Check current session only (cleared when browser/tab is closed)
+    const saved = sessionStorage.getItem('birthday_app_auth');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -19,14 +24,17 @@ export default function App() {
           setUser({ username: parsed.username });
         }
       } catch {
-        localStorage.removeItem('birthday_app_auth');
+        sessionStorage.removeItem('birthday_app_auth');
       }
     }
     setCheckingAuth(false);
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('birthday_app_auth');
+    sessionStorage.removeItem('birthday_app_auth');
+    try {
+      localStorage.removeItem('birthday_app_auth');
+    } catch (_) {}
     setUser(null);
   };
 
