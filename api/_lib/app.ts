@@ -29,8 +29,8 @@ interface AdminState {
 
 function defaultAdmin(): AdminState {
   return {
-    username: 'admin',
-    passwordHash: 'admin1234',
+    username: '1471',
+    passwordHash: '1471',
     updated_at: new Date().toISOString(),
   };
 }

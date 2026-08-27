@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Cake, Lock, User, Sparkles, ShieldCheck } from 'lucide-react';
+import { Cake, Lock, User, ShieldCheck } from 'lucide-react';
 import { api } from '../../services/api';
 
 interface LoginViewProps {
@@ -7,8 +7,8 @@ interface LoginViewProps {
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin1234');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -39,9 +39,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
         <h2 className="mt-3 text-center text-xl font-bold tracking-tight text-slate-900">
           직원 생일자 관리 시스템
         </h2>
-        <p className="mt-1 text-center text-xs text-slate-500">
-          인사 담당자 전용 사내 생일자 조회 및 카드 리포트 출력
-        </p>
       </div>
 
       <div className="mt-6 sm:mx-auto sm:w-full sm:max-w-md">
@@ -89,16 +86,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
                   placeholder="비밀번호"
                   className="block w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder-slate-400 text-xs focus:outline-none focus:ring-1 focus:ring-blue-600 focus:border-blue-600 focus:bg-white transition-all font-mono"
                 />
-              </div>
-            </div>
-
-            {/* Quick Demo Credential Note */}
-            <div className="bg-slate-50 border border-slate-200 rounded-md p-2.5 text-xs text-slate-600 flex items-start gap-2">
-              <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
-              <div className="text-[11px] leading-relaxed">
-                <span className="font-semibold text-slate-700">기본 관리자 계정:</span> 아이디{' '}
-                <code className="bg-slate-200 px-1 py-0.2 rounded text-slate-800 font-mono text-[10px]">admin</code> / 비밀번호{' '}
-                <code className="bg-slate-200 px-1 py-0.2 rounded text-slate-800 font-mono text-[10px]">admin1234</code>
               </div>
             </div>
 

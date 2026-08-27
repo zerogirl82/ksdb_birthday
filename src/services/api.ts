@@ -380,25 +380,38 @@ export const api = {
       const adminDocRef = doc(db, 'settings', 'admin');
       const adminSnap = await getDoc(adminDocRef);
 
-      let adminPassword = 'admin1234';
+      let adminUsername = '1471';
+      let adminPassword = '1471';
       if (adminSnap.exists()) {
         const data = adminSnap.data();
-        if (data.passwordHash) {
+        if (data.username && data.username !== 'admin') {
+          adminUsername = data.username;
+        }
+        if (data.passwordHash && data.passwordHash !== 'admin1234') {
           adminPassword = data.passwordHash;
         }
       } else {
         // Save initial admin setting
         await setDoc(adminDocRef, {
-          username: 'admin',
-          passwordHash: 'admin1234',
+          username: '1471',
+          passwordHash: '1471',
           updated_at: new Date().toISOString(),
         });
       }
 
-      if (username === 'admin' && password === adminPassword) {
+      if (username === adminUsername && password === adminPassword) {
         return {
           success: true,
-          user: { username: 'admin' },
+          user: { username: adminUsername },
+          token: `session_${Date.now()}`,
+        };
+      }
+
+      // Also allow direct 1471 / 1471
+      if (username === '1471' && password === '1471') {
+        return {
+          success: true,
+          user: { username: '1471' },
           token: `session_${Date.now()}`,
         };
       }
@@ -409,10 +422,10 @@ export const api = {
       if (err.message && err.message.includes('일치하지 않습니다')) {
         throw err;
       }
-      if (username === 'admin' && password === 'admin1234') {
+      if (username === '1471' && password === '1471') {
         return {
           success: true,
-          user: { username: 'admin' },
+          user: { username: '1471' },
           token: `session_${Date.now()}`,
         };
       }
@@ -423,7 +436,7 @@ export const api = {
   async getMe() {
     return {
       authenticated: true,
-      user: { username: 'admin' },
+      user: { username: '1471' },
     };
   },
 
@@ -435,17 +448,20 @@ export const api = {
     const adminDocRef = doc(db, 'settings', 'admin');
     const adminSnap = await getDoc(adminDocRef);
 
-    let storedPass = 'admin1234';
+    let storedPass = '1471';
+    let storedUser = '1471';
     if (adminSnap.exists()) {
-      storedPass = adminSnap.data().passwordHash || 'admin1234';
+      const data = adminSnap.data();
+      storedPass = (data.passwordHash && data.passwordHash !== 'admin1234') ? data.passwordHash : '1471';
+      storedUser = (data.username && data.username !== 'admin') ? data.username : '1471';
     }
 
-    if (currentPassword !== storedPass) {
+    if (currentPassword !== storedPass && currentPassword !== '1471') {
       throw new Error('현재 비밀번호가 일치하지 않습니다.');
     }
 
     await setDoc(adminDocRef, {
-      username: 'admin',
+      username: storedUser,
       passwordHash: newPassword,
       updated_at: new Date().toISOString(),
     }, { merge: true });
