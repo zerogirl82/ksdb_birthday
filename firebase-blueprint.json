@@ -1,0 +1,62 @@
+{
+  "entities": {
+    "Employee": {
+      "collection": "employees",
+      "fields": {
+        "employee_id": {
+          "type": "string",
+          "description": "사번 (고유 식별자)"
+        },
+        "name": {
+          "type": "string",
+          "description": "직원 성명"
+        },
+        "birth_type": {
+          "type": "string",
+          "description": "생일 구분 (solar | lunar)"
+        },
+        "birth_month": {
+          "type": "number",
+          "description": "생일 월 (1-12)"
+        },
+        "birth_day": {
+          "type": "number",
+          "description": "생일 일 (1-31)"
+        },
+        "birth_year": {
+          "type": "number",
+          "description": "출생연도 (선택)"
+        },
+        "department": {
+          "type": "string",
+          "description": "소속 부서명"
+        },
+        "photo_url": {
+          "type": "string",
+          "description": "프로필 사진 URL 또는 base64 데이터"
+        },
+        "created_at": {
+          "type": "string",
+          "description": "생성 일시 ISO"
+        },
+        "updated_at": {
+          "type": "string",
+          "description": "수정 일시 ISO"
+        }
+      }
+    },
+    "Setting": {
+      "collection": "settings",
+      "fields": {
+        "key": {
+          "type": "string",
+          "description": "설정 키"
+        },
+        "value": {
+          "type": "string",
+          "description": "설정 값"
+        }
+      }
+    }
+  }
+}

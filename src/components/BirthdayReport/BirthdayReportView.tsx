@@ -178,12 +178,7 @@ export const BirthdayReportView: React.FC<BirthdayReportViewProps> = ({ onNaviga
             <div className="h-4 w-px bg-slate-200 hidden sm:block" />
 
             <div className="text-xs sm:text-sm text-slate-600 font-medium flex items-center gap-1.5">
-              <span>총 <strong className="text-blue-600 font-bold">{birthdays.length}명</strong></span>
-              {birthdays.length > 0 && (
-                <span className="text-slate-400 text-xs font-normal">
-                  (양력 {solarCount}명 / 음력 {lunarCount}명)
-                </span>
-              )}
+              <span>생일자: <strong className="text-blue-600 font-bold">{birthdays.length}명</strong></span>
             </div>
           </div>
 
@@ -309,21 +304,32 @@ export const BirthdayReportView: React.FC<BirthdayReportViewProps> = ({ onNaviga
             </div>
           ) : (
             <div>
-              {/* 2-Column Grid matching PDF spec */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
-                {birthdays.map((b, idx) => (
-                  <BirthdayCard key={b.employee.employee_id} birthdayPerson={b} index={idx} />
-                ))}
+              {/* 2-Column Vertical Order (Column-Major: Left column top-to-bottom first, then Right column) */}
+              {(() => {
+                const totalCount = birthdays.length + (isOddCount ? 1 : 0);
+                const halfCount = Math.ceil(totalCount / 2);
+                const leftList = birthdays.slice(0, halfCount);
+                const rightList = birthdays.slice(halfCount);
 
-                {/* If odd count, render Celebration Card on the right slot */}
-                {isOddCount && <BirthdayCelebrationCard />}
-              </div>
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
+                    {/* Left Column (Earlier dates in the month) */}
+                    <div className="flex flex-col gap-3.5 sm:gap-4">
+                      {leftList.map((b, idx) => (
+                        <BirthdayCard key={b.employee.employee_id} birthdayPerson={b} index={idx} />
+                      ))}
+                    </div>
 
-              {/* Report Footer */}
-              <div className="mt-12 pt-4 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                <span>사내 생일자 관리 리포트</span>
-                <span>출력일시: {new Date().toLocaleDateString('ko-KR')}</span>
-              </div>
+                    {/* Right Column (Later dates in the month + Celebration card if odd) */}
+                    <div className="flex flex-col gap-3.5 sm:gap-4">
+                      {rightList.map((b, idx) => (
+                        <BirthdayCard key={b.employee.employee_id} birthdayPerson={b} index={halfCount + idx} />
+                      ))}
+                      {isOddCount && <BirthdayCelebrationCard />}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

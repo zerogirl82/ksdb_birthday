@@ -38,6 +38,10 @@ export const EmployeeManagementView: React.FC = () => {
   const [isBulkDeleteModalOpen, setIsBulkDeleteModalOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
 
+  // Clear all data state
+  const [isClearAllModalOpen, setIsClearAllModalOpen] = useState(false);
+  const [clearAllDeleting, setClearAllDeleting] = useState(false);
+
   // Modals state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [employeeToEdit, setEmployeeToEdit] = useState<Employee | null>(null);
@@ -142,6 +146,21 @@ export const EmployeeManagementView: React.FC = () => {
     }
   };
 
+  const handleClearAllConfirm = async () => {
+    setClearAllDeleting(true);
+    try {
+      const res = await api.clearAllEmployees();
+      setSelectedIds(new Set());
+      setIsClearAllModalOpen(false);
+      await fetchEmployees();
+      alert(res.message || '모든 직원 데이터가 삭제되었습니다.');
+    } catch (err: any) {
+      alert(err.message || '전체 데이터 삭제에 실패했습니다.');
+    } finally {
+      setClearAllDeleting(false);
+    }
+  };
+
   const handleDownloadTemplate = () => {
     downloadEmployeeTemplate();
   };
@@ -233,6 +252,21 @@ export const EmployeeManagementView: React.FC = () => {
             >
               <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>선택 삭제 {selectedIds.size > 0 && `(${selectedIds.size})`}</span>
+            </button>
+
+            {/* Clear All Button */}
+            <button
+              onClick={() => setIsClearAllModalOpen(true)}
+              disabled={totalCount === 0}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md transition-all cursor-pointer ${
+                totalCount > 0
+                  ? 'text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100'
+                  : 'text-slate-400 bg-slate-100 border border-slate-200 cursor-not-allowed opacity-60'
+              }`}
+              title="등록된 모든 기존 직원 데이터를 삭제하고 초기화합니다"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-rose-500" />
+              <span>전체 데이터 초기화</span>
             </button>
 
             <button
@@ -703,6 +737,45 @@ export const EmployeeManagementView: React.FC = () => {
                 className="flex-1 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-md transition-colors disabled:opacity-50 cursor-pointer shadow-xs"
               >
                 {bulkDeleting ? '일괄 삭제 중...' : `총 ${selectedIds.size}명 영구 삭제`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear All Confirmation Modal */}
+      {isClearAllModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white w-full max-w-md rounded-lg shadow-xl border border-slate-200 p-5 space-y-4">
+            <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 border border-rose-200 flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            
+            <div className="text-center">
+              <h3 className="text-base font-bold text-slate-900">전체 직원 데이터 초기화</h3>
+              <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                현재 등록된 <strong className="text-rose-600 font-bold">{totalCount}명</strong>의 모든 직원 정보와 프로필 사진을 전부 삭제하시겠습니까?
+              </p>
+              <div className="mt-2.5 p-2.5 bg-rose-50 border border-rose-200 rounded-md text-[11px] text-rose-700 text-left">
+                ⚠️ 이 작업은 되돌릴 수 없으며, 모든 사원 정보와 업로드된 사진 파일이 완전히 삭제됩니다. 신규 엑셀 일괄 등록을 처음부터 진행할 때 사용하세요.
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsClearAllModalOpen(false)}
+                className="flex-1 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={clearAllDeleting}
+                onClick={handleClearAllConfirm}
+                className="flex-1 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-md transition-colors disabled:opacity-50 cursor-pointer shadow-xs"
+              >
+                {clearAllDeleting ? '전체 삭제 진행 중...' : `전체 데이터 영구 삭제`}
               </button>
             </div>
           </div>

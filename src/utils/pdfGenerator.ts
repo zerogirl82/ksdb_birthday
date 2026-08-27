@@ -11,7 +11,6 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => {
-      // Try without CORS attribute if crossOrigin failed
       const fallbackImg = new Image();
       fallbackImg.onload = () => resolve(fallbackImg);
       fallbackImg.onerror = () => resolve(null);
@@ -22,32 +21,44 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 }
 
 /**
- * Draw rounded rectangle helper for canvas
+ * Helper to draw a path with individual corner radii
  */
-function drawRoundedRect(
+function drawCustomRoundedRectPath(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
-  width: number,
-  height: number,
-  radius: number
+  w: number,
+  h: number,
+  rTopLeft: number,
+  rTopRight: number,
+  rBottomRight: number,
+  rBottomLeft: number
 ) {
   ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + width - radius, y);
-  ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
-  ctx.lineTo(x + width, y + height - radius);
-  ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
-  ctx.lineTo(x + radius, y + height);
-  ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
-  ctx.lineTo(x, y + radius);
-  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.moveTo(x + rTopLeft, y);
+  ctx.lineTo(x + w - rTopRight, y);
+  if (rTopRight > 0) ctx.arcTo(x + w, y, x + w, y + rTopRight, rTopRight);
+  else ctx.lineTo(x + w, y);
+
+  ctx.lineTo(x + w, y + h - rBottomRight);
+  if (rBottomRight > 0) ctx.arcTo(x + w, y + h, x + w - rBottomRight, y + h, rBottomRight);
+  else ctx.lineTo(x + w, y + h);
+
+  ctx.lineTo(x + rBottomLeft, y + h);
+  if (rBottomLeft > 0) ctx.arcTo(x, y + h, x, y + h - rBottomLeft, rBottomLeft);
+  else ctx.lineTo(x, y + h);
+
+  ctx.lineTo(x, y + rTopLeft);
+  if (rTopLeft > 0) ctx.arcTo(x, y, x + rTopLeft, y, rTopLeft);
+  else ctx.lineTo(x, y);
+
   ctx.closePath();
 }
 
 /**
  * High-Resolution Native Canvas PDF Generator for Birthday Cards
  * Standard A4 at 300 DPI: 2480 x 3508 px
+ * Exactly matches the web screen: 2-column grid, 3-column card (Photo | Name & Dept | Blue Date Box)
  */
 export async function generateBirthdayPdfBlob(
   year: number,
@@ -65,12 +76,9 @@ export async function generateBirthdayPdfBlob(
     })
   );
 
-  const CARDS_PER_PAGE = 6; // 2 cols x 3 rows
-  const isOdd = birthdays.length % 2 !== 0;
-  
-  // Prepare items list including celebration card if odd
+  const isOdd = birthdays.length > 0 && birthdays.length % 2 !== 0;
+  // If count is odd, include the celebration card to keep symmetry
   const totalItems = birthdays.length + (isOdd ? 1 : 0);
-  const totalPages = Math.max(1, Math.ceil(totalItems / CARDS_PER_PAGE));
 
   const pdf = new jsPDF({
     orientation: 'portrait',
@@ -81,283 +89,236 @@ export async function generateBirthdayPdfBlob(
   const PAGE_WIDTH = 2480;
   const PAGE_HEIGHT = 3508;
 
-  for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
-    if (pageIdx > 0) {
-      pdf.addPage();
-    }
+  const canvas = document.createElement('canvas');
+  canvas.width = PAGE_WIDTH;
+  canvas.height = PAGE_HEIGHT;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not initialize canvas context');
 
-    const canvas = document.createElement('canvas');
-    canvas.width = PAGE_WIDTH;
-    canvas.height = PAGE_HEIGHT;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Could not initialize canvas context');
+  // 1. White A4 Background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
 
-    // 1. Background
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+  // 2. Margins & Outer Dimensions (Matching Web Layout)
+  const margin = 120;
+  const contentWidth = PAGE_WIDTH - margin * 2;
 
-    // 2. Document Outer Frame
-    const margin = 120;
-    const contentWidth = PAGE_WIDTH - margin * 2;
+  // Header Area (Exact match to web screen header)
+  ctx.textAlign = 'center';
+  
+  // Header Title
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 88px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+  ctx.fillText(`${month}월 생일자`, PAGE_WIDTH / 2, 220);
 
-    // Header Area
-    ctx.textAlign = 'center';
-    
-    // Header Title
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 96px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-    ctx.fillText(`${month}월 생일자`, PAGE_WIDTH / 2, 280);
+  // Header Subtitle
+  ctx.fillStyle = '#64748b';
+  ctx.font = '500 36px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+  ctx.fillText(
+    `${year}년도 ${month}월 생일을 맞이한 임직원을 진심으로 축하합니다`,
+    PAGE_WIDTH / 2,
+    285
+  );
 
-    // Header Subtitle
-    ctx.fillStyle = '#64748b';
-    ctx.font = '500 38px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-    ctx.fillText(
-      `${year}년도 ${month}월 생일을 맞이한 임직원을 진심으로 축하합니다`,
-      PAGE_WIDTH / 2,
-      350
-    );
+  // Header Right Metadata
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 30px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+  ctx.fillText(`기준: ${year}년 ${month}월`, PAGE_WIDTH - margin, 320);
 
-    // Header Divider Line
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    ctx.moveTo(margin, 400);
-    ctx.lineTo(PAGE_WIDTH - margin, 400);
-    ctx.stroke();
+  // Header Divider Line (Solid dark bar)
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(margin, 340);
+  ctx.lineTo(PAGE_WIDTH - margin, 340);
+  ctx.stroke();
 
-    // Right header badge
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '400 30px monospace';
-    ctx.fillText(`기준: ${year}년 ${month}월 | Page ${pageIdx + 1} of ${totalPages}`, PAGE_WIDTH - margin, 385);
+  // 3. 2-Column Grid Layout (Identical to Web Screen)
+  const cols = 2;
+  const totalRows = Math.max(1, Math.ceil(totalItems / cols));
+  
+  const startY = 380;
+  const bottomMargin = 100;
+  const availableGridHeight = PAGE_HEIGHT - bottomMargin - startY;
 
-    // 3. Render Cards (2 columns x 3 rows)
-    const startIdx = pageIdx * CARDS_PER_PAGE;
-    const pageItemsCount = Math.min(CARDS_PER_PAGE, totalItems - startIdx);
+  const colGap = 44;
+  // Dynamic rowGap and cardHeight to fill available height on 1 single A4 page
+  const rowGap = totalRows >= 6 ? 26 : (totalRows >= 5 ? 32 : 44);
+  const cardWidth = (contentWidth - colGap) / cols;
+  const cardHeight = Math.min(500, (availableGridHeight - (totalRows - 1) * rowGap) / totalRows);
 
-    const cols = 2;
-    const rows = 3;
-    const colGap = 60;
-    const rowGap = 50;
-    const startY = 460;
-    const cardWidth = (contentWidth - colGap) / cols;
-    const cardHeight = 840;
+  const cardRadius = 24;
 
-    for (let i = 0; i < pageItemsCount; i++) {
-      const itemIdx = startIdx + i;
-      const col = i % cols;
-      const row = Math.floor(i / cols);
+  for (let i = 0; i < totalItems; i++) {
+    // Vertical order (Column-Major): Left column top-to-bottom first, then Right column
+    const col = Math.floor(i / totalRows);
+    const row = i % totalRows;
 
-      const cardX = margin + col * (cardWidth + colGap);
-      const cardY = startY + row * (cardHeight + rowGap);
+    const cardX = margin + col * (cardWidth + colGap);
+    const cardY = startY + row * (cardHeight + rowGap);
 
-      if (itemIdx < birthdays.length) {
-        // Render Employee Birthday Card
-        const b = birthdays[itemIdx];
-        const emp = b.employee;
-        const img = photoMap.get(emp.employee_id);
+    const isCelebrationCard = i >= birthdays.length;
 
-        // Card Container Background & Border
-        ctx.fillStyle = '#ffffff';
-        drawRoundedRect(ctx, cardX, cardY, cardWidth, cardHeight, 28);
-        ctx.fill();
-        ctx.strokeStyle = '#cbd5e1';
-        ctx.lineWidth = 3;
-        ctx.stroke();
+    if (!isCelebrationCard) {
+      const b = birthdays[i];
+      const emp = b.employee;
+      const img = photoMap.get(emp.employee_id);
 
-        // Left Photo Container (Width ~380px, Height ~520px)
-        const photoX = cardX + 40;
-        const photoY = cardY + 50;
-        const photoW = 380;
-        const photoH = 500;
+      // 1) Card Outer Background
+      ctx.fillStyle = '#ffffff';
+      drawCustomRoundedRectPath(ctx, cardX, cardY, cardWidth, cardHeight, cardRadius, cardRadius, cardRadius, cardRadius);
+      ctx.fill();
 
-        ctx.save();
-        drawRoundedRect(ctx, photoX, photoY, photoW, photoH, 20);
-        ctx.clip();
+      // Card Column Widths (matching web flex ratio)
+      const photoColW = Math.round(cardWidth * 0.28);
+      const dateColW = Math.round(cardWidth * 0.28);
+      const midColW = cardWidth - photoColW - dateColW;
 
-        if (img) {
-          try {
-            // Draw image with cover aspect ratio
-            const imgAspect = img.width / img.height;
-            const targetAspect = photoW / photoH;
-            let drawW = photoW;
-            let drawH = photoH;
-            let sx = 0;
-            let sy = 0;
-            let sw = img.width;
-            let sh = img.height;
+      const photoX = cardX;
+      const photoY = cardY;
+      const photoW = photoColW;
+      const photoH = cardHeight;
 
-            if (imgAspect > targetAspect) {
-              sw = img.height * targetAspect;
-              sx = (img.width - sw) / 2;
-            } else {
-              sh = img.width / targetAspect;
-              sy = (img.height - sh) / 2;
-            }
-            ctx.drawImage(img, sx, sy, sw, sh, photoX, photoY, photoW, photoH);
-          } catch {
-            drawFallbackPhoto(ctx, photoX, photoY, photoW, photoH, emp.name);
+      const midX = photoX + photoW;
+      const dateX = midX + midColW;
+
+      // 2) Left Column: Portrait Photo (Flush to left, top, bottom with rounded left corners)
+      ctx.save();
+      drawCustomRoundedRectPath(ctx, photoX, photoY, photoW, photoH, cardRadius, 0, 0, cardRadius);
+      ctx.clip();
+
+      if (img) {
+        try {
+          const imgAspect = img.width / img.height;
+          const targetAspect = photoW / photoH;
+          let drawW = photoW;
+          let drawH = photoH;
+          let sx = 0;
+          let sy = 0;
+          let sw = img.width;
+          let sh = img.height;
+
+          if (imgAspect > targetAspect) {
+            sw = img.height * targetAspect;
+            sx = (img.width - sw) / 2;
+          } else {
+            sh = img.width / targetAspect;
+            sy = (img.height - sh) / 2;
           }
-        } else {
+          ctx.drawImage(img, sx, sy, sw, sh, photoX, photoY, photoW, photoH);
+        } catch {
           drawFallbackPhoto(ctx, photoX, photoY, photoW, photoH, emp.name);
         }
-        ctx.restore();
-
-        // Photo border
-        ctx.strokeStyle = '#e2e8f0';
-        ctx.lineWidth = 2;
-        drawRoundedRect(ctx, photoX, photoY, photoW, photoH, 20);
-        ctx.stroke();
-
-        // Right Content Info
-        const infoX = photoX + photoW + 45;
-        let textY = cardY + 120;
-
-        // Name & ID
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 64px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-        ctx.fillText(emp.name, infoX, textY);
-
-        // Employee ID Tag
-        const nameWidth = ctx.measureText(emp.name).width;
-        ctx.fillStyle = '#f1f5f9';
-        const badgeX = infoX + nameWidth + 24;
-        const badgeY = textY - 48;
-        const idText = `사번: ${emp.employee_id}`;
-        ctx.font = 'bold 30px monospace';
-        const badgeW = ctx.measureText(idText).width + 30;
-        drawRoundedRect(ctx, badgeX, badgeY, badgeW, 46, 12);
-        ctx.fill();
-        ctx.strokeStyle = '#cbd5e1';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.fillStyle = '#334155';
-        ctx.fillText(idText, badgeX + 15, textY - 14);
-
-        // Department
-        textY += 75;
-        if (emp.department) {
-          ctx.fillStyle = '#64748b';
-          ctx.font = '500 36px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-          ctx.fillText(`소속 : ${emp.department}`, infoX, textY);
-          textY += 65;
-        } else {
-          textY += 20;
-        }
-
-        // Info Divider
-        ctx.strokeStyle = '#f1f5f9';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(infoX, textY - 15);
-        ctx.lineTo(cardX + cardWidth - 40, textY - 15);
-        ctx.stroke();
-
-        textY += 50;
-
-        // Birthday Tag Box
-        const bdayBoxX = infoX;
-        const bdayBoxY = textY - 30;
-        const bdayBoxW = cardX + cardWidth - infoX - 40;
-        const bdayBoxH = b.is_lunar ? 220 : 170;
-
-        ctx.fillStyle = b.is_lunar ? '#fefce8' : '#eff6ff';
-        drawRoundedRect(ctx, bdayBoxX, bdayBoxY, bdayBoxW, bdayBoxH, 18);
-        ctx.fill();
-        ctx.strokeStyle = b.is_lunar ? '#fef08a' : '#bfdbfe';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Solar Birthday
-        ctx.fillStyle = b.is_lunar ? '#854d0e' : '#1e40af';
-        ctx.font = 'bold 44px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-        ctx.fillText(`🎂 양력 생일: ${b.display_date}`, bdayBoxX + 25, bdayBoxY + 65);
-
-        // Lunar notice or Type Badge
-        if (b.is_lunar) {
-          ctx.fillStyle = '#a16207';
-          ctx.font = '600 34px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-          ctx.fillText(`(음력 원래 생일: ${b.lunar_original_str})`, bdayBoxX + 25, bdayBoxY + 125);
-          ctx.font = '400 28px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-          ctx.fillStyle = '#713f12';
-          ctx.fillText(`* ${year}년 음력 환산 적용`, bdayBoxX + 25, bdayBoxY + 175);
-        } else {
-          ctx.fillStyle = '#3b82f6';
-          ctx.font = '500 32px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-          ctx.fillText(`(양력 등록자)`, bdayBoxX + 25, bdayBoxY + 125);
-        }
-
-        // Card Index watermark
-        ctx.textAlign = 'right';
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = 'bold 36px monospace';
-        ctx.fillText(`#${String(itemIdx + 1).padStart(2, '0')}`, cardX + cardWidth - 30, cardY + cardHeight - 30);
-
       } else {
-        // Render Odd-Number Celebration Card
-        ctx.fillStyle = '#fafaf9';
-        drawRoundedRect(ctx, cardX, cardY, cardWidth, cardHeight, 28);
-        ctx.fill();
-        ctx.strokeStyle = '#fcd34d';
-        ctx.lineWidth = 4;
-        ctx.stroke();
-
-        ctx.textAlign = 'center';
-        const centerX = cardX + cardWidth / 2;
-
-        // Cake Icon / Graphic
-        ctx.font = '90px sans-serif';
-        ctx.fillText('🎂', centerX, cardY + 220);
-
-        ctx.fillStyle = '#92400e';
-        ctx.font = 'bold 56px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-        ctx.fillText('Happy Birthday!', centerX, cardY + 340);
-
-        ctx.fillStyle = '#b45309';
-        ctx.font = '600 38px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-        ctx.fillText(`${month}월 생일을 진심으로 축하합니다`, centerX, cardY + 420);
-
-        ctx.strokeStyle = '#fde68a';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(centerX - 180, cardY + 480);
-        ctx.lineTo(centerX + 180, cardY + 480);
-        ctx.stroke();
-
-        ctx.fillStyle = '#78716c';
-        ctx.font = '400 32px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-        ctx.fillText('소중하고 행복한 한 달 되시기를', centerX, cardY + 560);
-        ctx.fillText('임직원 모두의 마음을 담아 기원합니다.', centerX, cardY + 620);
-
-        ctx.fillStyle = '#d97706';
-        ctx.font = 'bold 34px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-        ctx.fillText('🎉 횡성양조장 임직원 🎉', centerX, cardY + 720);
+        drawFallbackPhoto(ctx, photoX, photoY, photoW, photoH, emp.name);
       }
+      ctx.restore();
+
+      // Divider Line between Photo and Middle column
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(photoX + photoW, cardY);
+      ctx.lineTo(photoX + photoW, cardY + cardHeight);
+      ctx.stroke();
+
+      // 3) Middle Column: Name & Department (White background)
+      const nameFontSize = totalRows >= 6 ? 54 : (totalRows >= 5 ? 58 : 64);
+      const deptFontSize = totalRows >= 6 ? 38 : (totalRows >= 5 ? 42 : 46);
+
+      ctx.textAlign = 'left';
+
+      const textPaddingLeft = 36;
+      const midTextX = midX + textPaddingLeft;
+
+      if (emp.department) {
+        const nameY = cardY + cardHeight * 0.42;
+        const deptY = cardY + cardHeight * 0.70;
+
+        // Name
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `bold ${nameFontSize}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+        ctx.fillText(emp.name, midTextX, nameY);
+
+        // Department (Clear, visible and nicely sized)
+        ctx.fillStyle = '#475569';
+        ctx.font = `500 ${deptFontSize}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+        ctx.fillText(emp.department, midTextX, deptY);
+      } else {
+        // Only Name vertically centered
+        const nameY = cardY + cardHeight * 0.58;
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `bold ${nameFontSize}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+        ctx.fillText(emp.name, midTextX, nameY);
+      }
+
+      // Divider Line between Middle and Date column
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(dateX, cardY);
+      ctx.lineTo(dateX, cardY + cardHeight);
+      ctx.stroke();
+
+      // 4) Right Column: Birthday Date (Light blue background, rounded right corners)
+      ctx.save();
+      drawCustomRoundedRectPath(ctx, dateX, cardY, dateColW, cardHeight, 0, cardRadius, cardRadius, 0);
+      ctx.clip();
+      ctx.fillStyle = '#eff6ff'; // Light Blue bg
+      ctx.fillRect(dateX, cardY, dateColW, cardHeight);
+      ctx.restore();
+
+      // Centered Blue Date Text (Same bold font size as name)
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#1d4ed8'; // Blue-700
+      ctx.font = `bold ${nameFontSize}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+      ctx.fillText(b.display_date, dateX + dateColW / 2, cardY + cardHeight * 0.58);
+
+      // 5) Card Outer Border
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 2.5;
+      drawCustomRoundedRectPath(ctx, cardX, cardY, cardWidth, cardHeight, cardRadius, cardRadius, cardRadius, cardRadius);
+      ctx.stroke();
+
+    } else {
+      // Odd-Number Celebration Card (Exact match to web celebration card)
+      ctx.fillStyle = '#fffbeb'; // Amber-50
+      drawCustomRoundedRectPath(ctx, cardX, cardY, cardWidth, cardHeight, cardRadius, cardRadius, cardRadius, cardRadius);
+      ctx.fill();
+      ctx.strokeStyle = '#fcd34d'; // Amber-300
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      const centerX = cardX + cardWidth / 2;
+
+      // Proportional font sizing matching standard cards
+      const titleSize = Math.max(44, Math.round(cardHeight * 0.13));
+      const subSize = Math.max(32, Math.round(cardHeight * 0.088));
+      const orgSize = Math.max(32, Math.round(cardHeight * 0.088));
+
+      // 1. 🎂 Happy Birthday!
+      ctx.fillStyle = '#78350f';
+      ctx.font = `bold ${titleSize}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+      ctx.fillText('🎂 Happy Birthday!', centerX, cardY + cardHeight * 0.26);
+
+      // 2. Greeting Message line 1 & 2 (Evenly spaced in the middle)
+      ctx.fillStyle = '#92400e';
+      ctx.font = `600 ${subSize}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+      ctx.fillText('소중하고 행복한 한 달 되시기를', centerX, cardY + cardHeight * 0.49);
+      ctx.fillText('임직원 모두의 마음을 담아 기원합니다.', centerX, cardY + cardHeight * 0.64);
+
+      // 3. Org name (Anchored near bottom)
+      ctx.fillStyle = '#b45309';
+      ctx.font = `bold ${orgSize}px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+      ctx.fillText('🎉 횡성양조장 임직원 🎉', centerX, cardY + cardHeight * 0.85);
     }
-
-    // 4. Footer
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(margin, PAGE_HEIGHT - 160);
-    ctx.lineTo(PAGE_WIDTH - margin, PAGE_HEIGHT - 160);
-    ctx.stroke();
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '500 28px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-    ctx.fillText('사내 직원 생일자 관리 리포트', margin, PAGE_HEIGHT - 110);
-
-    ctx.textAlign = 'right';
-    const now = new Date();
-    const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`;
-    ctx.fillText(`출력일시: ${dateStr}`, PAGE_WIDTH - margin, PAGE_HEIGHT - 110);
-
-    // Convert Canvas to Image and add to PDF
-    const pageImgData = canvas.toDataURL('image/jpeg', 0.95);
-    pdf.addImage(pageImgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
   }
+
+  // Convert Canvas to Single A4 PDF (No bottom footer)
+  const pageImgData = canvas.toDataURL('image/jpeg', 0.95);
+  pdf.addImage(pageImgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
 
   const blob = pdf.output('blob');
   const url = URL.createObjectURL(blob);
@@ -375,42 +336,34 @@ function drawFallbackPhoto(
   h: number,
   name: string
 ) {
-  // Background gradient
   const grad = ctx.createLinearGradient(x, y, x + w, y + h);
   grad.addColorStop(0, '#f8fafc');
   grad.addColorStop(1, '#e2e8f0');
   ctx.fillStyle = grad;
   ctx.fillRect(x, y, w, h);
 
-  // Avatar Circle
   const cx = x + w / 2;
-  const cy = y + h / 2 - 30;
-  const r = 90;
+  const cy = y + h / 2 - 20;
+  const r = Math.min(w, h) * 0.26;
 
   ctx.fillStyle = '#94a3b8';
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.fill();
 
-  // Head and body silhouette
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(cx, cy - 15, 38, 0, Math.PI * 2);
+  ctx.arc(cx, cy - r * 0.2, r * 0.45, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.beginPath();
-  ctx.arc(cx, cy + 85, 65, Math.PI, Math.PI * 2);
+  ctx.arc(cx, cy + r * 0.9, r * 0.7, Math.PI, Math.PI * 2);
   ctx.fill();
 
-  // Name initial or label
   ctx.textAlign = 'center';
   ctx.fillStyle = '#64748b';
-  ctx.font = 'bold 36px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
-  ctx.fillText(name, cx, y + h - 60);
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '400 24px monospace';
-  ctx.fillText('(사진 미등록)', cx, y + h - 25);
+  ctx.font = 'bold 28px "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+  ctx.fillText(name, cx, y + h - 35);
 }
 
 /**
@@ -429,3 +382,4 @@ export function downloadPdfBlob(blob: Blob, filename: string) {
     URL.revokeObjectURL(blobUrl);
   }, 2000);
 }
+
