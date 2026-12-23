@@ -1,4 +1,18 @@
-import { Employee, BirthdayPerson, BulkUploadResult } from '../types';
+import {
+  Employee,
+  BirthdayPerson,
+  BulkUploadResult,
+  BirthType,
+  IgnoredNewEmployee,
+  LinkEmpIdResult,
+  SyncApplyResult,
+  SyncChangedItem,
+  SyncMissingItem,
+  SyncNewItem,
+  SyncResignedItem,
+  getEmployeeStatus,
+  hasBirthday,
+} from '../types';
 import { db } from '../lib/firebase';
 import { 
   collection, 
@@ -484,13 +498,18 @@ export const api = {
       });
     }
 
-    // Attach converted birthday for lunar employees
+    // Attach converted birthday for employees who have a birthday registered
     employees = employees.map((emp) => {
-      let convertedStr = `${emp.birth_month}월 ${emp.birth_day}일`;
-      if (emp.birth_type === 'lunar') {
-        const solar = getSolarDate(queryYear, emp.birth_month, emp.birth_day);
-        if (solar) {
-          convertedStr = `${solar.month}월 ${solar.day}일`;
+      let convertedStr = '';
+      if (hasBirthday(emp)) {
+        const m = emp.birth_month as number;
+        const d = emp.birth_day as number;
+        convertedStr = `${m}월 ${d}일`;
+        if (emp.birth_type === 'lunar') {
+          const solar = getSolarDate(queryYear, m, d);
+          if (solar) {
+            convertedStr = `${solar.month}월 ${solar.day}일`;
+          }
         }
       }
       return {
@@ -510,7 +529,7 @@ export const api = {
     }
 
     if (birthType && birthType !== 'all') {
-      employees = employees.filter((e) => e.birth_type === birthType);
+      employees = employees.filter((e) => hasBirthday(e) && e.birth_type === birthType);
     }
 
     // Sort by name
@@ -565,11 +584,27 @@ export const api = {
 
   async updateEmployee(id: string, formData: FormData): Promise<Employee> {
     const name = formData.get('name')?.toString().trim();
-    const birth_type = formData.get('birth_type')?.toString() === 'lunar' ? 'lunar' : 'solar';
-    const birth_month = formData.get('birth_month') ? parseInt(formData.get('birth_month')!.toString(), 10) : undefined;
-    const birth_day = formData.get('birth_day') ? parseInt(formData.get('birth_day')!.toString(), 10) : undefined;
-    const birth_year = formData.get('birth_year') !== undefined ? (formData.get('birth_year') ? parseInt(formData.get('birth_year')!.toString(), 10) : null) : undefined;
-    const department = formData.get('department') !== undefined ? (formData.get('department')?.toString().trim() || null) : undefined;
+    const rawBirthType = formData.has('birth_type') ? formData.get('birth_type')?.toString() : undefined;
+    const birth_type: BirthType | null | undefined =
+      rawBirthType === 'lunar'
+        ? 'lunar'
+        : rawBirthType === 'solar'
+          ? 'solar'
+          : rawBirthType === ''
+            ? null
+            : undefined;
+    const birth_month = formData.has('birth_month')
+      ? (formData.get('birth_month')?.toString() ? parseInt(formData.get('birth_month')!.toString(), 10) : null)
+      : undefined;
+    const birth_day = formData.has('birth_day')
+      ? (formData.get('birth_day')?.toString() ? parseInt(formData.get('birth_day')!.toString(), 10) : null)
+      : undefined;
+    const birth_year = formData.has('birth_year')
+      ? (formData.get('birth_year')?.toString() ? parseInt(formData.get('birth_year')!.toString(), 10) : null)
+      : undefined;
+    const department = formData.has('department')
+      ? (formData.get('department')?.toString().trim() || null)
+      : undefined;
     const remove_photo = formData.get('remove_photo') === 'true';
     const photoFile = formData.get('photo') as File | null;
 
@@ -581,7 +616,7 @@ export const api = {
     }
 
     const existing = existingSnap.data() as Employee;
-    let photo_url = existing.photo_url;
+    let photo_url = existing.photo_url ?? null;
 
     if (photoFile && photoFile.size > 0) {
       photo_url = await compressImage(photoFile);
@@ -592,11 +627,11 @@ export const api = {
     const updatedEmp: Employee = {
       ...existing,
       name: name || existing.name,
-      birth_type: birth_type || existing.birth_type,
-      birth_month: birth_month !== undefined ? birth_month : existing.birth_month,
-      birth_day: birth_day !== undefined ? birth_day : existing.birth_day,
-      birth_year: birth_year !== undefined ? birth_year : existing.birth_year,
-      department: department !== undefined ? department : existing.department,
+      birth_type: birth_type !== undefined ? birth_type : (existing.birth_type ?? null),
+      birth_month: birth_month !== undefined ? birth_month : (existing.birth_month ?? null),
+      birth_day: birth_day !== undefined ? birth_day : (existing.birth_day ?? null),
+      birth_year: birth_year !== undefined ? birth_year : (existing.birth_year ?? null),
+      department: department !== undefined ? department : (existing.department ?? null),
       photo_url,
       updated_at: new Date().toISOString(),
     };
@@ -658,6 +693,340 @@ export const api = {
     };
   },
 
+  async setEmployeeExcluded(id: string, excluded: boolean): Promise<void> {
+    const docRef = doc(db, 'employees', id);
+    const now = new Date().toISOString();
+    // 생일, 음력/양력, 사진은 절대 건드리지 않고 관리 제외 상태만 변경
+    await updateDoc(docRef, {
+      employment_status: excluded ? 'excluded' : 'active',
+      excluded_at: excluded ? now : null,
+      needs_check: false,
+      updated_at: now,
+    });
+  },
+
+  async setEmployeeManagedSeparately(id: string, managedSeparately: boolean): Promise<void> {
+    const docRef = doc(db, 'employees', id);
+    const now = new Date().toISOString();
+    // 생일, 음력/양력, 사진, 재직 상태는 그대로 유지하고 별도 관리 여부만 변경
+    await updateDoc(docRef, {
+      managed_separately: managedSeparately,
+      managed_separately_at: managedSeparately ? now : null,
+      needs_check: false,
+      updated_at: now,
+    });
+  },
+
+  async getIgnoredNewEmployees(): Promise<IgnoredNewEmployee[]> {
+    const ref = doc(db, 'settings', 'roster_sync_ignored');
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return [];
+    const data = snap.data() as { items?: IgnoredNewEmployee[] };
+    const items = Array.isArray(data.items) ? data.items : [];
+    return [...items].sort((a, b) => a.name.localeCompare(b.name, 'ko') || a.employee_id.localeCompare(b.employee_id));
+  },
+
+  async addIgnoredNewEmployee(item: SyncNewItem): Promise<IgnoredNewEmployee[]> {
+    const ref = doc(db, 'settings', 'roster_sync_ignored');
+    const current = await this.getIgnoredNewEmployees();
+    const now = new Date().toISOString();
+    const next: IgnoredNewEmployee[] = [
+      ...current.filter((x) => x.employee_id !== item.employee_id),
+      {
+        employee_id: item.employee_id,
+        name: item.name,
+        department: item.department ?? null,
+        joinDate: item.joinDate || '',
+        ignored_at: now,
+      },
+    ].sort((a, b) => a.name.localeCompare(b.name, 'ko') || a.employee_id.localeCompare(b.employee_id));
+
+    await setDoc(ref, { items: next, updated_at: now });
+    return next;
+  },
+
+  async removeIgnoredNewEmployee(employeeId: string): Promise<IgnoredNewEmployee[]> {
+    const ref = doc(db, 'settings', 'roster_sync_ignored');
+    const current = await this.getIgnoredNewEmployees();
+    const now = new Date().toISOString();
+    const next = current.filter((x) => x.employee_id !== employeeId);
+    await setDoc(ref, { items: next, updated_at: now });
+    return next;
+  },
+
+  async linkEmployeeIdChange(params: {
+    oldEmployeeId: string;
+    newEmployeeId: string;
+    afterDepartment: string | null;
+  }): Promise<LinkEmpIdResult> {
+    const oldId = params.oldEmployeeId.trim();
+    const newId = params.newEmployeeId.trim();
+    if (!oldId || !newId) {
+      throw new Error('사번 정보가 올바르지 않습니다.');
+    }
+    if (oldId === newId) {
+      throw new Error('기존 사번과 새 사번이 동일합니다.');
+    }
+
+    const oldDocRef = doc(db, 'employees', oldId);
+    const newDocRef = doc(db, 'employees', newId);
+
+    const [oldSnap, newSnap] = await Promise.all([getDoc(oldDocRef), getDoc(newDocRef)]);
+    if (!oldSnap.exists()) {
+      throw new Error(`기존 직원(사번: ${oldId})을 찾을 수 없습니다.`);
+    }
+    if (newSnap.exists()) {
+      throw new Error(`새 사번(${newId})이 이미 등록되어 있어 연결할 수 없습니다.`);
+    }
+
+    const existing = oldSnap.data() as Employee;
+    const beforeSnapshot = {
+      birth_type: existing.birth_type ?? null,
+      birth_month: existing.birth_month ?? null,
+      birth_day: existing.birth_day ?? null,
+      birth_year: existing.birth_year ?? null,
+      photo_url: existing.photo_url ?? null,
+    };
+    const beforeDepartment = existing.department ?? null;
+    const afterDepartment = params.afterDepartment ? params.afterDepartment.trim() || null : null;
+    const now = new Date().toISOString();
+
+    // 사번과 부서(및 동기화 메타)만 새 값으로 바꾸고, 이름·생일·음력/양력·사진·재직상태는 그대로 유지
+    const linkedEmp: Employee = {
+      ...existing,
+      employee_id: newId,
+      department: afterDepartment,
+      needs_check: false,
+      last_synced_at: now,
+      updated_at: now,
+    };
+
+    // 원자적으로 새 사번 문서 생성 + 기존 사번 문서 삭제 (중복 추가 방지)
+    const batch = writeBatch(db);
+    batch.set(newDocRef, linkedEmp);
+    batch.delete(oldDocRef);
+    await batch.commit();
+
+    // 연결 후 생일·음력/양력·사진 보존 여부 검증
+    const verifySnap = await getDoc(newDocRef);
+    if (!verifySnap.exists()) {
+      return {
+        oldEmployeeId: oldId,
+        newEmployeeId: newId,
+        name: existing.name,
+        beforeDepartment,
+        afterDepartment,
+        preserved: false,
+        preservationIssue: '연결된 직원 문서를 재조회하지 못했습니다.',
+      };
+    }
+
+    const after = verifySnap.data() as Employee;
+    const preserved =
+      (after.birth_type ?? null) === beforeSnapshot.birth_type &&
+      (after.birth_month ?? null) === beforeSnapshot.birth_month &&
+      (after.birth_day ?? null) === beforeSnapshot.birth_day &&
+      (after.birth_year ?? null) === beforeSnapshot.birth_year &&
+      (after.photo_url ?? null) === beforeSnapshot.photo_url;
+
+    return {
+      oldEmployeeId: oldId,
+      newEmployeeId: newId,
+      name: existing.name,
+      beforeDepartment,
+      afterDepartment,
+      preserved,
+      preservationIssue: preserved ? undefined : '생일·음양력·사진 값이 변경되었습니다.',
+    };
+  },
+
+  async applyRosterSync(selection: {
+    newItems: SyncNewItem[];
+    resignedItems: SyncResignedItem[];
+    changedItems: SyncChangedItem[];
+    separateManageItems?: SyncMissingItem[];
+    missingItems: SyncMissingItem[];
+  }): Promise<SyncApplyResult> {
+    const now = new Date().toISOString();
+    const separateManageItems = selection.separateManageItems ?? [];
+
+    // 동기화 전 기존 직원의 생일/양음력/사진 스냅샷 저장 (적용 후 보존 검증용)
+    const snapshots = new Map<
+      string,
+      {
+        name: string;
+        birth_type: BirthType | null;
+        birth_month: number | null;
+        birth_day: number | null;
+        birth_year: number | null;
+        photo_url: string | null;
+      }
+    >();
+
+    const recordSnapshot = (emp: Employee) => {
+      snapshots.set(emp.employee_id, {
+        name: emp.name,
+        birth_type: emp.birth_type ?? null,
+        birth_month: emp.birth_month ?? null,
+        birth_day: emp.birth_day ?? null,
+        birth_year: emp.birth_year ?? null,
+        photo_url: emp.photo_url ?? null,
+      });
+    };
+
+    selection.resignedItems.forEach((item) => recordSnapshot(item.existing));
+    selection.changedItems.forEach((item) => recordSnapshot(item.existing));
+    separateManageItems.forEach((item) => recordSnapshot(item.existing));
+    selection.missingItems.forEach((item) => recordSnapshot(item.existing));
+
+    type PendingOp =
+      | { kind: 'set'; docRef: ReturnType<typeof doc>; data: Employee }
+      | { kind: 'update'; docRef: ReturnType<typeof doc>; data: Record<string, unknown> };
+
+    const ops: PendingOp[] = [];
+
+    // 1. 신규 (재직 + 사번 있음만 넘어옴). 생일·음력/양력·사진은 비워 둠 (입사일 등 다른 날짜 절대 복사 금지)
+    for (const item of selection.newItems) {
+      const docRef = doc(db, 'employees', item.employee_id);
+      const newEmp: Employee = {
+        employee_id: item.employee_id,
+        name: item.name,
+        department: item.department,
+        birth_type: null,
+        birth_month: null,
+        birth_day: null,
+        birth_year: null,
+        photo_url: null,
+        employment_status: 'active',
+        needs_check: false,
+        last_synced_at: now,
+        created_at: now,
+        updated_at: now,
+      };
+      ops.push({ kind: 'set', docRef, data: newEmp });
+    }
+
+    // 2. 퇴사 (삭제하지 않고 퇴사 표시만, 생일/사진/음력·양력 절대 미수정)
+    for (const item of selection.resignedItems) {
+      const docRef = doc(db, 'employees', item.employee_id);
+      ops.push({
+        kind: 'update',
+        docRef,
+        data: {
+          employment_status: 'resigned',
+          leave_date: item.leaveDate || null,
+          resigned_at: now,
+          needs_check: false,
+          last_synced_at: now,
+          updated_at: now,
+        },
+      });
+    }
+
+    // 3. 이름·부서 변경 (이름/부서/needs_check만 수정, 생일/사진/음력·양력 절대 미수정)
+    for (const item of selection.changedItems) {
+      const docRef = doc(db, 'employees', item.employee_id);
+      ops.push({
+        kind: 'update',
+        docRef,
+        data: {
+          name: item.afterName,
+          department: item.afterDepartment,
+          needs_check: false,
+          last_synced_at: now,
+          updated_at: now,
+        },
+      });
+    }
+
+    // 4. 별도 관리 지정 (목록·출력 유지, 다음 동기화부터 비교 제외, 생일/사진/음력·양력 절대 미수정)
+    for (const item of separateManageItems) {
+      const docRef = doc(db, 'employees', item.employee_id);
+      ops.push({
+        kind: 'update',
+        docRef,
+        data: {
+          managed_separately: true,
+          managed_separately_at: now,
+          needs_check: false,
+          last_synced_at: now,
+          updated_at: now,
+        },
+      });
+    }
+
+    // 5. 공통 명단에 없는 직원 → 삭제하지 않고 확인 필요 표시만 (생일/사진/음력·양력 절대 미수정)
+    for (const item of selection.missingItems) {
+      const docRef = doc(db, 'employees', item.employee_id);
+      ops.push({
+        kind: 'update',
+        docRef,
+        data: {
+          needs_check: true,
+          last_synced_at: now,
+          updated_at: now,
+        },
+      });
+    }
+
+    // Firestore writeBatch 분할 커밋 (1회 최대 100건)
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        if (op.kind === 'set') {
+          batch.set(op.docRef, op.data);
+        } else {
+          batch.update(op.docRef, op.data);
+        }
+      }
+      await batch.commit();
+    }
+
+    // 적용 후 기존 직원 생일·음력/양력·사진 보존 여부 재조회 검증
+    let verifiedPreservedCount = 0;
+    const preservationIssues: string[] = [];
+
+    if (snapshots.size > 0) {
+      const afterSnap = await getDocs(collection(db, 'employees'));
+      const afterMap = new Map<string, Employee>();
+      afterSnap.forEach((d) => {
+        const data = d.data() as Employee;
+        afterMap.set(data.employee_id, data);
+      });
+
+      for (const [empId, before] of snapshots.entries()) {
+        const after = afterMap.get(empId);
+        if (!after) {
+          preservationIssues.push(`${before.name}(${empId}): 문서가 존재하지 않습니다.`);
+          continue;
+        }
+        const sameType = (after.birth_type ?? null) === before.birth_type;
+        const sameMonth = (after.birth_month ?? null) === before.birth_month;
+        const sameDay = (after.birth_day ?? null) === before.birth_day;
+        const sameYear = (after.birth_year ?? null) === before.birth_year;
+        const samePhoto = (after.photo_url ?? null) === before.photo_url;
+
+        if (sameType && sameMonth && sameDay && sameYear && samePhoto) {
+          verifiedPreservedCount++;
+        } else {
+          preservationIssues.push(`${before.name}(${empId}): 생일·음양력·사진 값이 변경되었습니다.`);
+        }
+      }
+    }
+
+    return {
+      addedCount: selection.newItems.length,
+      resignedCount: selection.resignedItems.length,
+      updatedCount: selection.changedItems.length,
+      separateManageCount: separateManageItems.length,
+      markedNeedsCheckCount: selection.missingItems.length,
+      verifiedPreservedCount,
+      preservationIssues,
+    };
+  },
+
   // ----------------------------------------------------
   // Birthdays Calculation
   // ----------------------------------------------------
@@ -671,20 +1040,27 @@ export const api = {
     const results: BirthdayPerson[] = [];
 
     for (const emp of employees) {
+      // 퇴사자·관리 제외자·생일 미입력자는 생일자 출력 및 음력 환산에서 안전하게 제외
+      if (getEmployeeStatus(emp) !== 'active') continue;
+      if (!hasBirthday(emp)) continue;
+
+      const birthMonth = emp.birth_month as number;
+      const birthDay = emp.birth_day as number;
+
       if (emp.birth_type === 'solar') {
-        if (emp.birth_month === month) {
+        if (birthMonth === month) {
           results.push({
             employee: emp,
-            solar_month: emp.birth_month,
-            solar_day: emp.birth_day,
-            solar_date_str: `${year}-${String(emp.birth_month).padStart(2, '0')}-${String(emp.birth_day).padStart(2, '0')}`,
-            display_date: `${emp.birth_month}월 ${emp.birth_day}일`,
+            solar_month: birthMonth,
+            solar_day: birthDay,
+            solar_date_str: `${year}-${String(birthMonth).padStart(2, '0')}-${String(birthDay).padStart(2, '0')}`,
+            display_date: `${birthMonth}월 ${birthDay}일`,
             is_lunar: false,
           });
         }
       } else {
         // Lunar birthday
-        const solar = getSolarDate(year, emp.birth_month, emp.birth_day);
+        const solar = getSolarDate(year, birthMonth, birthDay);
         if (solar) {
           if (solar.month === month) {
             results.push({
@@ -694,20 +1070,20 @@ export const api = {
               solar_date_str: `${solar.year}-${String(solar.month).padStart(2, '0')}-${String(solar.day).padStart(2, '0')}`,
               display_date: `${solar.month}월 ${solar.day}일`,
               is_lunar: true,
-              lunar_original_str: `음력 ${emp.birth_month}월 ${emp.birth_day}일`,
+              lunar_original_str: `음력 ${birthMonth}월 ${birthDay}일`,
             });
           }
         } else {
           // Range fallback
-          if (emp.birth_month === month) {
+          if (birthMonth === month) {
             results.push({
               employee: emp,
-              solar_month: emp.birth_month,
-              solar_day: emp.birth_day,
-              solar_date_str: `${year}-${String(emp.birth_month).padStart(2, '0')}-${String(emp.birth_day).padStart(2, '0')}`,
-              display_date: `${emp.birth_month}월 ${emp.birth_day}일`,
+              solar_month: birthMonth,
+              solar_day: birthDay,
+              solar_date_str: `${year}-${String(birthMonth).padStart(2, '0')}-${String(birthDay).padStart(2, '0')}`,
+              display_date: `${birthMonth}월 ${birthDay}일`,
               is_lunar: true,
-              lunar_original_str: `음력 ${emp.birth_month}월 ${emp.birth_day}일 (변환불가)`,
+              lunar_original_str: `음력 ${birthMonth}월 ${birthDay}일 (변환불가)`,
               is_out_of_range: true,
             });
           }

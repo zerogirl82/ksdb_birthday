@@ -1,8 +1,11 @@
-import React, { useState, useEffect } from 'react';
-import { Employee } from '../../types';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Employee, getEmployeeStatus, hasBirthday } from '../../types';
 import { api } from '../../services/api';
+import { subscribeCommonRosterAuth } from '../../lib/commonRoster';
 import { EmployeeModal } from './EmployeeModal';
 import { BulkUploadModal } from './BulkUploadModal';
+import { CommonRosterConnectModal } from './CommonRosterConnectModal';
+import { RosterSyncModal } from './RosterSyncModal';
 import { downloadEmployeeTemplate } from '../../utils/templateDownloader';
 import { 
   UserPlus, 
@@ -19,19 +22,27 @@ import {
   Table as TableIcon,
   RefreshCw,
   AlertCircle,
-  CheckCircle2,
-  Calendar,
   Image as ImageIcon,
-  CheckSquare,
-  Square
+  Link2,
+  EyeOff,
+  RotateCcw,
+  FolderLock,
 } from 'lucide-react';
 
 export const EmployeeManagementView: React.FC = () => {
-  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [allEmployees, setAllEmployees] = useState<Employee[]>([]);
   const [search, setSearch] = useState('');
-  const [birthTypeFilter, setBirthTypeFilter] = useState<'all' | 'solar' | 'lunar'>('all');
+  const [birthTypeFilter, setBirthTypeFilter] = useState<'all' | 'solar' | 'lunar' | 'missing_birthday' | 'needs_check' | 'separate_manage'>('all');
+  const [includeResigned, setIncludeResigned] = useState(false);
+  const [includeExcluded, setIncludeExcluded] = useState(false);
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [loading, setLoading] = useState(false);
+
+  // Common roster auth state (completely independent from app login)
+  const [rosterConnected, setRosterConnected] = useState(false);
+  const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null);
 
   // Multi-select state for bulk deletion
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -56,12 +67,8 @@ export const EmployeeManagementView: React.FC = () => {
   const fetchEmployees = async () => {
     setLoading(true);
     try {
-      const data = await api.getEmployees(
-        search,
-        birthTypeFilter === 'all' ? undefined : birthTypeFilter,
-        currentYear
-      );
-      setEmployees(data);
+      const data = await api.getEmployees(undefined, undefined, currentYear);
+      setAllEmployees(data);
     } catch (err) {
       console.error('Failed to fetch employees:', err);
     } finally {
@@ -71,7 +78,49 @@ export const EmployeeManagementView: React.FC = () => {
 
   useEffect(() => {
     fetchEmployees();
-  }, [search, birthTypeFilter]);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeCommonRosterAuth((u) => {
+      setRosterConnected(Boolean(u));
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Filtered list based on search, status toggles, and category filter
+  const employees = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allEmployees.filter((emp) => {
+      const status = getEmployeeStatus(emp);
+      if (status === 'resigned' && !includeResigned) return false;
+      if (status === 'excluded' && !includeExcluded) return false;
+
+      if (q) {
+        const hit =
+          emp.name.toLowerCase().includes(q) ||
+          emp.employee_id.toLowerCase().includes(q) ||
+          Boolean(emp.department && emp.department.toLowerCase().includes(q));
+        if (!hit) return false;
+      }
+
+      if (birthTypeFilter === 'solar') {
+        return hasBirthday(emp) && emp.birth_type === 'solar';
+      }
+      if (birthTypeFilter === 'lunar') {
+        return hasBirthday(emp) && emp.birth_type === 'lunar';
+      }
+      if (birthTypeFilter === 'missing_birthday') {
+        return !hasBirthday(emp);
+      }
+      if (birthTypeFilter === 'needs_check') {
+        return status === 'active' && Boolean(emp.needs_check) && !emp.managed_separately;
+      }
+      if (birthTypeFilter === 'separate_manage') {
+        return status === 'active' && Boolean(emp.managed_separately);
+      }
+      return true;
+    });
+  }, [allEmployees, search, birthTypeFilter, includeResigned, includeExcluded]);
 
   // Handle select all / toggle
   const isAllSelected = employees.length > 0 && employees.every((e) => selectedIds.has(e.employee_id));
@@ -161,18 +210,72 @@ export const EmployeeManagementView: React.FC = () => {
     }
   };
 
+  const handleSetExcluded = async (emp: Employee, excluded: boolean) => {
+    setStatusUpdatingId(emp.employee_id);
+    try {
+      await api.setEmployeeExcluded(emp.employee_id, excluded);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(emp.employee_id);
+        return next;
+      });
+      await fetchEmployees();
+    } catch (err: any) {
+      alert(err.message || '상태 변경에 실패했습니다.');
+    } finally {
+      setStatusUpdatingId(null);
+    }
+  };
+
+  const handleSetManagedSeparately = async (emp: Employee, managedSeparately: boolean) => {
+    setStatusUpdatingId(emp.employee_id);
+    try {
+      await api.setEmployeeManagedSeparately(emp.employee_id, managedSeparately);
+      await fetchEmployees();
+    } catch (err: any) {
+      alert(err.message || '별도 관리 상태 변경에 실패했습니다.');
+    } finally {
+      setStatusUpdatingId(null);
+    }
+  };
+
   const handleDownloadTemplate = () => {
     downloadEmployeeTemplate();
   };
 
-  // Stats calculation
-  const totalCount = employees.length;
-  const solarCount = employees.filter((e) => e.birth_type === 'solar').length;
-  const lunarCount = employees.filter((e) => e.birth_type === 'lunar').length;
-  const photoCount = employees.filter((e) => Boolean(e.photo_url)).length;
+  // Stats calculation (퇴사자·관리 제외자는 기본 인원 수에서 제외, 별도 관리 직원은 포함)
+  const activeEmployees = useMemo(
+    () => allEmployees.filter((e) => getEmployeeStatus(e) === 'active'),
+    [allEmployees]
+  );
+  const resignedCount = useMemo(
+    () => allEmployees.filter((e) => getEmployeeStatus(e) === 'resigned').length,
+    [allEmployees]
+  );
+  const excludedCount = useMemo(
+    () => allEmployees.filter((e) => getEmployeeStatus(e) === 'excluded').length,
+    [allEmployees]
+  );
+  const missingBirthdayCount = useMemo(
+    () => activeEmployees.filter((e) => !hasBirthday(e)).length,
+    [activeEmployees]
+  );
+  const needsCheckCount = useMemo(
+    () => activeEmployees.filter((e) => Boolean(e.needs_check) && !e.managed_separately).length,
+    [activeEmployees]
+  );
+  const separateManageCount = useMemo(
+    () => activeEmployees.filter((e) => Boolean(e.managed_separately)).length,
+    [activeEmployees]
+  );
+
+  const totalCount = activeEmployees.length;
+  const solarCount = activeEmployees.filter((e) => hasBirthday(e) && e.birth_type === 'solar').length;
+  const lunarCount = activeEmployees.filter((e) => hasBirthday(e) && e.birth_type === 'lunar').length;
+  const photoCount = activeEmployees.filter((e) => Boolean(e.photo_url)).length;
   const photoRate = totalCount > 0 ? Math.round((photoCount / totalCount) * 100) : 0;
 
-  const selectedEmployeesList = employees.filter((e) => selectedIds.has(e.employee_id));
+  const selectedEmployeesList = allEmployees.filter((e) => selectedIds.has(e.employee_id));
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -285,6 +388,27 @@ export const EmployeeManagementView: React.FC = () => {
               <span>일괄 업로드</span>
             </button>
 
+            {/* Common Roster Connect / Sync Button */}
+            {rosterConnected ? (
+              <button
+                onClick={() => setIsSyncModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-all cursor-pointer"
+                title="업무 포털 공통 인원 명단과 비교하여 입사·퇴사·이름/부서 변경 반영"
+              >
+                <RefreshCw className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-600" />
+                <span>인원 동기화</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => setIsConnectModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-all cursor-pointer"
+                title="업무 포털 공통 인원 명단 읽기 전용 연결"
+              >
+                <Link2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-600" />
+                <span>인원 명단 연결</span>
+              </button>
+            )}
+
             <button
               onClick={handleDownloadTemplate}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md transition-all cursor-pointer shadow-2xs"
@@ -298,25 +422,56 @@ export const EmployeeManagementView: React.FC = () => {
 
         {/* Filter Pills & View Switcher */}
         <div className="flex items-center justify-between border-t border-slate-100 pt-3 flex-wrap gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-xs font-semibold text-slate-400 mr-1 flex items-center gap-1">
               <Filter className="w-3 h-3" /> 구분:
             </span>
-            {(['all', 'solar', 'lunar'] as const).map((type) => (
+            {(['all', 'solar', 'lunar', 'missing_birthday', 'needs_check', ...(separateManageCount > 0 || birthTypeFilter === 'separate_manage' ? (['separate_manage'] as const) : [])] as const).map((type) => (
               <button
                 key={type}
                 onClick={() => setBirthTypeFilter(type)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer ${
                   birthTypeFilter === type
                     ? 'bg-slate-800 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                    : type === 'missing_birthday' && missingBirthdayCount > 0
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                      : type === 'needs_check' && needsCheckCount > 0
+                        ? 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100'
+                        : type === 'separate_manage' && separateManageCount > 0
+                          ? 'bg-violet-50 text-violet-800 border border-violet-200 hover:bg-violet-100'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
                 }`}
               >
                 {type === 'all' && '전체'}
                 {type === 'solar' && '양력만'}
                 {type === 'lunar' && '음력만'}
+                {type === 'missing_birthday' && `생일 입력 필요${missingBirthdayCount > 0 ? ` (${missingBirthdayCount})` : ''}`}
+                {type === 'needs_check' && `확인 필요${needsCheckCount > 0 ? ` (${needsCheckCount})` : ''}`}
+                {type === 'separate_manage' && `별도 관리${separateManageCount > 0 ? ` (${separateManageCount})` : ''}`}
               </button>
             ))}
+
+            <label className="ml-2 inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeResigned}
+                onChange={(e) => setIncludeResigned(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-slate-700 cursor-pointer"
+              />
+              <span>퇴사자 포함{resignedCount > 0 ? ` (${resignedCount})` : ''}</span>
+            </label>
+
+            {(excludedCount > 0 || includeExcluded) && (
+              <label className="ml-1 inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeExcluded}
+                  onChange={(e) => setIncludeExcluded(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-slate-700 cursor-pointer"
+                />
+                <span>관리 제외 포함{excludedCount > 0 ? ` (${excludedCount})` : ''}</span>
+              </label>
+            )}
           </div>
 
           {/* View Mode Toggle & Selection count badge */}
@@ -432,11 +587,17 @@ export const EmployeeManagementView: React.FC = () => {
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 {employees.map((emp) => {
                   const isSelected = selectedIds.has(emp.employee_id);
+                  const empStatus = getEmployeeStatus(emp);
+                  const hasBday = hasBirthday(emp);
                   return (
                     <tr
                       key={emp.employee_id}
                       className={`transition-colors ${
-                        isSelected ? 'bg-blue-50/50 hover:bg-blue-50/80' : 'hover:bg-slate-50/80'
+                        empStatus !== 'active'
+                          ? 'bg-slate-50/70 opacity-75 hover:opacity-100'
+                          : isSelected
+                            ? 'bg-blue-50/50 hover:bg-blue-50/80'
+                            : 'hover:bg-slate-50/80'
                       }`}
                     >
                       {/* Col 1: Checkbox */}
@@ -461,7 +622,7 @@ export const EmployeeManagementView: React.FC = () => {
 
                       {/* Col 4: 성명 (with photo thumbnail) */}
                       <td className="py-2 px-3 font-semibold text-slate-900">
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex items-center gap-2.5 flex-wrap">
                           <div className="w-8 h-9 rounded bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
                             {emp.photo_url ? (
                               <img
@@ -474,12 +635,43 @@ export const EmployeeManagementView: React.FC = () => {
                             )}
                           </div>
                           <span className="font-bold text-slate-900">{emp.name}</span>
+                          {empStatus === 'resigned' && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-700"
+                              title={emp.leave_date ? `퇴사일: ${emp.leave_date}` : '퇴사'}
+                            >
+                              퇴사
+                            </span>
+                          )}
+                          {empStatus === 'excluded' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-600">
+                              관리 제외
+                            </span>
+                          )}
+                          {empStatus === 'active' && emp.managed_separately && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-50 text-violet-800 border border-violet-200"
+                              title="목록·생일자 출력에 표시되며, 공통 명단 비교에서 제외됩니다 (이 앱에서 직접 수정)"
+                            >
+                              <FolderLock className="w-2.5 h-2.5" />
+                              별도 관리
+                            </span>
+                          )}
+                          {empStatus === 'active' && !emp.managed_separately && emp.needs_check && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-50 text-orange-800 border border-orange-200">
+                              확인 필요
+                            </span>
+                          )}
                         </div>
                       </td>
 
                       {/* Col 5: 생일구분(양력/음력) */}
                       <td className="py-2.5 px-3">
-                        {emp.birth_type === 'lunar' ? (
+                        {!hasBday ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            생일 입력 필요
+                          </span>
+                        ) : emp.birth_type === 'lunar' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                             <Moon className="w-3 h-3 text-amber-600" />
                             음력
@@ -494,38 +686,92 @@ export const EmployeeManagementView: React.FC = () => {
 
                       {/* Col 6: 생년월일 */}
                       <td className="py-2.5 px-3 font-medium">
-                        <span className="text-slate-900">
-                          {emp.birth_year ? `${emp.birth_year}년 ` : ''}
-                          {emp.birth_month}월 {emp.birth_day}일
-                        </span>
-                        {emp.birth_type === 'lunar' && (
-                          <span className="text-[11px] text-amber-700 ml-1 block sm:inline font-mono">
-                            (음력)
-                          </span>
+                        {!hasBday ? (
+                          <span className="text-slate-300">-</span>
+                        ) : (
+                          <>
+                            <span className="text-slate-900">
+                              {emp.birth_year ? `${emp.birth_year}년 ` : ''}
+                              {emp.birth_month}월 {emp.birth_day}일
+                            </span>
+                            {emp.birth_type === 'lunar' && (
+                              <span className="text-[11px] text-amber-700 ml-1 block sm:inline font-mono">
+                                (음력)
+                              </span>
+                            )}
+                          </>
                         )}
                       </td>
 
                       {/* Col 7: 해당년도 생일 월일(변환) */}
                       <td className="py-2.5 px-3 font-medium">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-900">
-                            {emp.converted_birthday || `${emp.birth_month}월 ${emp.birth_day}일`}
-                          </span>
-                          {emp.birth_type === 'lunar' ? (
-                            <span className="text-[10px] font-semibold text-amber-800 bg-amber-100/70 border border-amber-200 px-1.5 py-0.2 rounded">
-                              음력환산
+                        {!hasBday ? (
+                          <span className="text-xs text-amber-700">미입력</span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-slate-900">
+                              {emp.converted_birthday || `${emp.birth_month}월 ${emp.birth_day}일`}
                             </span>
-                          ) : (
-                            <span className="text-[10px] text-slate-400 font-normal">
-                              양력
-                            </span>
-                          )}
-                        </div>
+                            {emp.birth_type === 'lunar' ? (
+                              <span className="text-[10px] font-semibold text-amber-800 bg-amber-100/70 border border-amber-200 px-1.5 py-0.2 rounded">
+                                음력환산
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 font-normal">
+                                양력
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       {/* Col 8: 관리(수정/삭제) */}
                       <td className="py-2.5 px-3.5 text-right">
                         <div className="inline-flex items-center gap-1">
+                          {empStatus === 'active' && emp.managed_separately && (
+                            <button
+                              disabled={statusUpdatingId === emp.employee_id}
+                              onClick={() => handleSetManagedSeparately(emp, false)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-violet-700 bg-violet-50 hover:bg-violet-100 rounded border border-violet-200 transition-colors cursor-pointer disabled:opacity-50"
+                              title="별도 관리를 해제하고 다음 동기화부터 다시 공통 명단과 비교합니다"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>비교 복귀</span>
+                            </button>
+                          )}
+                          {empStatus === 'active' && !emp.managed_separately && emp.needs_check && (
+                            <>
+                              <button
+                                disabled={statusUpdatingId === emp.employee_id}
+                                onClick={() => handleSetManagedSeparately(emp, true)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-violet-700 bg-violet-50 hover:bg-violet-100 rounded border border-violet-200 transition-colors cursor-pointer disabled:opacity-50"
+                                title="목록·생일자 출력은 유지하고, 다음 동기화부터 비교에서 제외합니다"
+                              >
+                                <FolderLock className="w-3.5 h-3.5" />
+                                <span>별도 관리</span>
+                              </button>
+                              <button
+                                disabled={statusUpdatingId === emp.employee_id}
+                                onClick={() => handleSetExcluded(emp, true)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded border border-amber-200 transition-colors cursor-pointer disabled:opacity-50"
+                                title="직원 목록과 생일자 출력에서 숨기고 정보는 보존합니다"
+                              >
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>관리 제외 (숨김)</span>
+                              </button>
+                            </>
+                          )}
+                          {empStatus === 'excluded' && (
+                            <button
+                              disabled={statusUpdatingId === emp.employee_id}
+                              onClick={() => handleSetExcluded(emp, false)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded border border-emerald-200 transition-colors cursor-pointer disabled:opacity-50"
+                              title="관리 제외를 해제하고 목록으로 복구합니다"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>복구</span>
+                            </button>
+                          )}
                           <button
                             onClick={() => handleOpenEdit(emp)}
                             className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 hover:text-blue-600 hover:bg-blue-50 rounded border border-slate-200 hover:border-blue-200 transition-colors cursor-pointer"
@@ -556,11 +802,17 @@ export const EmployeeManagementView: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
           {employees.map((emp) => {
             const isSelected = selectedIds.has(emp.employee_id);
+            const empStatus = getEmployeeStatus(emp);
+            const hasBday = hasBirthday(emp);
             return (
               <div
                 key={emp.employee_id}
                 className={`bg-white border rounded-lg p-3.5 shadow-xs flex flex-col justify-between transition-all relative ${
-                  isSelected ? 'border-blue-400 ring-1 ring-blue-300 bg-blue-50/20' : 'border-slate-200 hover:border-slate-300'
+                  empStatus !== 'active'
+                    ? 'border-slate-200 opacity-75'
+                    : isSelected
+                      ? 'border-blue-400 ring-1 ring-blue-300 bg-blue-50/20'
+                      : 'border-slate-200 hover:border-slate-300'
                 }`}
               >
                 {/* Select Checkbox at top-right */}
@@ -583,9 +835,37 @@ export const EmployeeManagementView: React.FC = () => {
                   </div>
 
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-bold text-sm text-slate-900 truncate">{emp.name}</span>
-                      {emp.birth_type === 'lunar' ? (
+                      {empStatus === 'resigned' && (
+                        <span className="px-1 py-0.2 rounded text-[10px] font-semibold bg-slate-200 text-slate-700 shrink-0">
+                          퇴사
+                        </span>
+                      )}
+                      {empStatus === 'excluded' && (
+                        <span className="px-1 py-0.2 rounded text-[10px] font-semibold bg-slate-200 text-slate-600 shrink-0">
+                          관리 제외
+                        </span>
+                      )}
+                      {empStatus === 'active' && emp.managed_separately && (
+                        <span
+                          className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[10px] font-semibold bg-violet-50 text-violet-800 border border-violet-200 shrink-0"
+                          title="목록·생일자 출력에 표시되며, 공통 명단 비교에서 제외됩니다"
+                        >
+                          <FolderLock className="w-2.5 h-2.5" />
+                          별도 관리
+                        </span>
+                      )}
+                      {empStatus === 'active' && !emp.managed_separately && emp.needs_check && (
+                        <span className="px-1 py-0.2 rounded text-[10px] font-semibold bg-orange-50 text-orange-800 border border-orange-200 shrink-0">
+                          확인 필요
+                        </span>
+                      )}
+                      {!hasBday ? (
+                        <span className="px-1 py-0.2 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
+                          생일 입력 필요
+                        </span>
+                      ) : emp.birth_type === 'lunar' ? (
                         <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
                           <Moon className="w-2.5 h-2.5 text-amber-600" />
                           음력
@@ -608,18 +888,61 @@ export const EmployeeManagementView: React.FC = () => {
                   <div className="flex items-center justify-between text-slate-600">
                     <span className="text-[11px] text-slate-400">생년월일:</span>
                     <span className="font-medium text-slate-800">
-                      {emp.birth_year ? `${emp.birth_year}.` : ''}{emp.birth_month}.{emp.birth_day}
+                      {hasBday
+                        ? `${emp.birth_year ? `${emp.birth_year}.` : ''}${emp.birth_month}.${emp.birth_day}`
+                        : '-'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-slate-600">
                     <span className="text-[11px] text-slate-400">올해 생일:</span>
-                    <span className="font-bold text-blue-700">
-                      {emp.converted_birthday || `${emp.birth_month}월 ${emp.birth_day}일`}
+                    <span className={hasBday ? 'font-bold text-blue-700' : 'text-amber-700 font-medium'}>
+                      {hasBday
+                        ? (emp.converted_birthday || `${emp.birth_month}월 ${emp.birth_day}일`)
+                        : '입력 필요'}
                     </span>
                   </div>
                 </div>
 
-                <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-end gap-1">
+                <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-end gap-1 flex-wrap">
+                  {empStatus === 'active' && emp.managed_separately && (
+                    <button
+                      disabled={statusUpdatingId === emp.employee_id}
+                      onClick={() => handleSetManagedSeparately(emp, false)}
+                      className="px-2 py-1 text-xs font-medium text-violet-700 bg-violet-50 hover:bg-violet-100 rounded transition-colors cursor-pointer disabled:opacity-50"
+                      title="별도 관리를 해제하고 다음 동기화부터 다시 공통 명단과 비교합니다"
+                    >
+                      비교 복귀
+                    </button>
+                  )}
+                  {empStatus === 'active' && !emp.managed_separately && emp.needs_check && (
+                    <>
+                      <button
+                        disabled={statusUpdatingId === emp.employee_id}
+                        onClick={() => handleSetManagedSeparately(emp, true)}
+                        className="px-2 py-1 text-xs font-medium text-violet-700 bg-violet-50 hover:bg-violet-100 rounded transition-colors cursor-pointer disabled:opacity-50"
+                        title="목록·생일자 출력은 유지하고, 다음 동기화부터 비교에서 제외합니다"
+                      >
+                        별도 관리
+                      </button>
+                      <button
+                        disabled={statusUpdatingId === emp.employee_id}
+                        onClick={() => handleSetExcluded(emp, true)}
+                        className="px-2 py-1 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded transition-colors cursor-pointer disabled:opacity-50"
+                        title="직원 목록과 생일자 출력에서 숨기고 정보는 보존합니다"
+                      >
+                        관리 제외 (숨김)
+                      </button>
+                    </>
+                  )}
+                  {empStatus === 'excluded' && (
+                    <button
+                      disabled={statusUpdatingId === emp.employee_id}
+                      onClick={() => handleSetExcluded(emp, false)}
+                      className="px-2 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      복구
+                    </button>
+                  )}
                   <button
                     onClick={() => handleOpenEdit(emp)}
                     className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
@@ -652,6 +975,23 @@ export const EmployeeManagementView: React.FC = () => {
         isOpen={isBulkModalOpen}
         onClose={() => setIsBulkModalOpen(false)}
         onSuccess={fetchEmployees}
+      />
+
+      {/* Common Roster Connect Modal */}
+      <CommonRosterConnectModal
+        isOpen={isConnectModalOpen}
+        onClose={() => setIsConnectModalOpen(false)}
+        onConnected={() => {
+          setRosterConnected(true);
+        }}
+      />
+
+      {/* Common Roster Sync Preview & Apply Modal */}
+      <RosterSyncModal
+        isOpen={isSyncModalOpen}
+        onClose={() => setIsSyncModalOpen(false)}
+        onApplied={fetchEmployees}
+        onDisconnected={() => setRosterConnected(false)}
       />
 
       {/* Single Delete Confirmation Modal */}

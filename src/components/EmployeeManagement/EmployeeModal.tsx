@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Employee, BirthType } from '../../types';
+import { Employee, BirthType, hasBirthday } from '../../types';
 import { api } from '../../services/api';
 import { X, Upload, Trash2, User, AlertCircle, Sun, Moon, Sparkles } from 'lucide-react';
 
@@ -20,7 +20,7 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
 
   const [employeeId, setEmployeeId] = useState('');
   const [name, setName] = useState('');
-  const [birthType, setBirthType] = useState<BirthType>('solar');
+  const [birthType, setBirthType] = useState<BirthType | ''>('solar');
   const [birthYear, setBirthYear] = useState<string>('');
   const [birthMonth, setBirthMonth] = useState<string>('1');
   const [birthDay, setBirthDay] = useState<string>('1');
@@ -34,14 +34,23 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
   const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const editingWithoutBirthday = Boolean(isEdit && employeeToEdit && !hasBirthday(employeeToEdit));
+
   useEffect(() => {
     if (employeeToEdit) {
       setEmployeeId(employeeToEdit.employee_id);
       setName(employeeToEdit.name);
-      setBirthType(employeeToEdit.birth_type);
-      setBirthYear(employeeToEdit.birth_year ? String(employeeToEdit.birth_year) : '');
-      setBirthMonth(String(employeeToEdit.birth_month));
-      setBirthDay(String(employeeToEdit.birth_day));
+      if (hasBirthday(employeeToEdit)) {
+        setBirthType(employeeToEdit.birth_type || 'solar');
+        setBirthYear(employeeToEdit.birth_year ? String(employeeToEdit.birth_year) : '');
+        setBirthMonth(String(employeeToEdit.birth_month));
+        setBirthDay(String(employeeToEdit.birth_day));
+      } else {
+        setBirthType(employeeToEdit.birth_type || '');
+        setBirthYear(employeeToEdit.birth_year ? String(employeeToEdit.birth_year) : '');
+        setBirthMonth(employeeToEdit.birth_month ? String(employeeToEdit.birth_month) : '');
+        setBirthDay(employeeToEdit.birth_day ? String(employeeToEdit.birth_day) : '');
+      }
       setDepartment(employeeToEdit.department || '');
       setPhotoPreview(employeeToEdit.photo_url || null);
       setPhotoFile(null);
@@ -101,24 +110,38 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
     e.preventDefault();
     setError(null);
 
-    const m = parseInt(birthMonth, 10);
-    const d = parseInt(birthDay, 10);
-    if (isNaN(m) || m < 1 || m > 12) {
-      setError('올바른 생월(1~12)을 입력해주세요.');
-      return;
-    }
-    if (isNaN(d) || d < 1 || d > 31) {
-      setError('올바른 생일(1~31)을 입력해주세요.');
-      return;
+    const hasAnyBirthField = Boolean(birthType || birthMonth || birthDay);
+
+    if (!editingWithoutBirthday || hasAnyBirthField) {
+      if (birthType !== 'solar' && birthType !== 'lunar') {
+        setError('생일 구분(양력/음력)을 선택해주세요.');
+        return;
+      }
+      const m = parseInt(birthMonth, 10);
+      const d = parseInt(birthDay, 10);
+      if (isNaN(m) || m < 1 || m > 12) {
+        setError('올바른 생월(1~12)을 입력해주세요.');
+        return;
+      }
+      if (isNaN(d) || d < 1 || d > 31) {
+        setError('올바른 생일(1~31)을 입력해주세요.');
+        return;
+      }
     }
 
     const formData = new FormData();
     formData.append('name', name.trim());
-    formData.append('birth_type', birthType);
-    formData.append('birth_month', String(m));
-    formData.append('birth_day', String(d));
-    if (birthYear) formData.append('birth_year', birthYear);
-    if (department) formData.append('department', department.trim());
+    if (editingWithoutBirthday && !hasAnyBirthField) {
+      formData.append('birth_type', '');
+      formData.append('birth_month', '');
+      formData.append('birth_day', '');
+    } else {
+      formData.append('birth_type', birthType || 'solar');
+      formData.append('birth_month', String(parseInt(birthMonth, 10)));
+      formData.append('birth_day', String(parseInt(birthDay, 10)));
+    }
+    formData.append('birth_year', birthYear.trim());
+    formData.append('department', department.trim());
 
     if (photoFile) {
       formData.append('photo', photoFile);
@@ -229,8 +252,14 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
 
           {/* Birth Type Toggle (Solar vs Lunar) */}
           <div>
+            {editingWithoutBirthday && (
+              <div className="mb-3 p-2.5 bg-amber-50 border border-amber-200 rounded-md text-[11px] text-amber-800">
+                공통 인원 명단에서 추가된 직원입니다. 양력/음력 구분과 생월·생일을 입력하면 생일자 출력에 반영됩니다. (지금은 사진·부서만 수정해도 됩니다.)
+              </div>
+            )}
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              생일 구분 (양력 / 음력) <span className="text-rose-500">*</span>
+              생일 구분 (양력 / 음력){' '}
+              {!editingWithoutBirthday && <span className="text-rose-500">*</span>}
             </label>
             <div className="grid grid-cols-2 gap-2.5">
               <button
@@ -267,7 +296,8 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
           {/* Birthday (Year, Month, Day) */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              생년월일 (매칭 기준: 월/일) <span className="text-rose-500">*</span>
+              생년월일 (매칭 기준: 월/일){' '}
+              {!editingWithoutBirthday && <span className="text-rose-500">*</span>}
             </label>
             <div className="grid grid-cols-3 gap-2.5">
               <div>
@@ -287,13 +317,16 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
                   onChange={(e) => setBirthMonth(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-semibold text-center focus:outline-none focus:ring-1 focus:ring-blue-600 focus:bg-white cursor-pointer"
                 >
+                  {editingWithoutBirthday && <option value="">선택 안 함</option>}
                   {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
                     <option key={m} value={m}>
                       {m}월
                     </option>
                   ))}
                 </select>
-                <span className="text-[10px] text-slate-400 block text-center mt-0.5">생월 (필수)</span>
+                <span className="text-[10px] text-slate-400 block text-center mt-0.5">
+                  생월 {editingWithoutBirthday ? '(입력 필요)' : '(필수)'}
+                </span>
               </div>
 
               <div>
@@ -302,13 +335,16 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
                   onChange={(e) => setBirthDay(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-semibold text-center focus:outline-none focus:ring-1 focus:ring-blue-600 focus:bg-white cursor-pointer"
                 >
+                  {editingWithoutBirthday && <option value="">선택 안 함</option>}
                   {Array.from({ length: daysCount }, (_, i) => i + 1).map((d) => (
                     <option key={d} value={d}>
                       {d}일
                     </option>
                   ))}
                 </select>
-                <span className="text-[10px] text-slate-400 block text-center mt-0.5">생일 (필수)</span>
+                <span className="text-[10px] text-slate-400 block text-center mt-0.5">
+                  생일 {editingWithoutBirthday ? '(입력 필요)' : '(필수)'}
+                </span>
               </div>
             </div>
           </div>

@@ -1,5 +1,5 @@
 import KoreanLunarCalendar from 'korean-lunar-calendar';
-import { Employee, BirthdayPerson } from '../types';
+import { Employee, BirthdayPerson, getEmployeeStatus, hasBirthday } from '../types';
 
 export interface SolarConversionResult {
   solar_year: number;
@@ -59,20 +59,26 @@ export function getBirthdaysForMonth(
   const list: BirthdayPerson[] = [];
 
   for (const emp of employees) {
+    if (getEmployeeStatus(emp) !== 'active') continue;
+    if (!hasBirthday(emp)) continue;
+
+    const birthMonth = emp.birth_month as number;
+    const birthDay = emp.birth_day as number;
+
     if (emp.birth_type === 'solar') {
-      if (emp.birth_month === targetMonth) {
+      if (birthMonth === targetMonth) {
         list.push({
           employee: emp,
-          solar_month: emp.birth_month,
-          solar_day: emp.birth_day,
-          solar_date_str: `${targetYear}-${String(emp.birth_month).padStart(2, '0')}-${String(emp.birth_day).padStart(2, '0')}`,
-          display_date: `${emp.birth_month}월 ${emp.birth_day}일`,
+          solar_month: birthMonth,
+          solar_day: birthDay,
+          solar_date_str: `${targetYear}-${String(birthMonth).padStart(2, '0')}-${String(birthDay).padStart(2, '0')}`,
+          display_date: `${birthMonth}월 ${birthDay}일`,
           is_lunar: false,
         });
       }
     } else {
       // Lunar birthday
-      const converted = convertLunarToSolar(targetYear, emp.birth_month, emp.birth_day);
+      const converted = convertLunarToSolar(targetYear, birthMonth, birthDay);
       if (converted.is_valid) {
         if (converted.solar_month === targetMonth) {
           list.push({
